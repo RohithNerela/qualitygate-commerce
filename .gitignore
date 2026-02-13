@@ -1,0 +1,58 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Database files
+*.db
+*.sqlite
+data/
+
+# Build outputs
+dist/
+build/
+.vite/
+
+# Test outputs
+test-results/
+playwright-report/
+allure-results/
+allure-report/
+coverage/
+*.jtl
+
+# Performance test outputs
+performance/report/
+performance/results/
+
+# Accessibility outputs
+accessibility/lighthouse-report.html
+accessibility/.lighthouseci/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Docker
+.docker/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary files
+tmp/
+temp/
+*.tmp

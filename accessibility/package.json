@@ -1,0 +1,13 @@
+{
+  "name": "qualitygate-accessibility",
+  "version": "1.0.0",
+  "description": "Accessibility testing for QualityGate Commerce",
+  "scripts": {
+    "audit": "node run-a11y.js",
+    "audit:ci": "node run-a11y.js --ci"
+  },
+  "dependencies": {
+    "lighthouse": "^11.7.0",
+    "chrome-launcher": "^1.1.0"
+  }
+}

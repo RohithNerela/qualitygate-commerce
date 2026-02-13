@@ -1,0 +1,223 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  AUTH_SERVICE_URL: http://localhost:3001
+  ORDERS_SERVICE_URL: http://localhost:3002
+  WEB_UI_URL: http://localhost:5173
+  JWT_SECRET: ci-test-secret-key
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # Step 1: Checkout code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Step 2: Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: tests/package-lock.json
+
+      # Step 3: Build and start services
+      - name: Build Docker images
+        run: docker-compose build
+
+      - name: Start services
+        run: docker-compose up -d
+
+      # Step 4: Wait for services to be healthy
+      - name: Wait for services to be healthy
+        run: |
+          echo "Waiting for services to start..."
+
+          # Function to check health endpoint
+          check_health() {
+            local url=$1
+            local name=$2
+            local max_attempts=30
+            local attempt=1
+
+            while [ $attempt -le $max_attempts ]; do
+              if curl -s "$url" | grep -q "healthy"; then
+                echo "$name is healthy"
+                return 0
+              fi
+              echo "Waiting for $name... (attempt $attempt/$max_attempts)"
+              sleep 2
+              attempt=$((attempt + 1))
+            done
+
+            echo "$name failed to become healthy"
+            return 1
+          }
+
+          # Check each service
+          check_health "http://localhost:3001/health" "Auth Service" || exit 1
+          check_health "http://localhost:3002/health" "Orders Service" || exit 1
+
+          # Wait for Web UI (doesn't have health endpoint, just check if responding)
+          max_attempts=30
+          attempt=1
+          while [ $attempt -le $max_attempts ]; do
+            if curl -s -o /dev/null -w "%{http_code}" "http://localhost:5173" | grep -q "200"; then
+              echo "Web UI is ready"
+              break
+            fi
+            echo "Waiting for Web UI... (attempt $attempt/$max_attempts)"
+            sleep 2
+            attempt=$((attempt + 1))
+          done
+
+          echo "All services are ready!"
+
+      # Step 5: Install test dependencies
+      - name: Install test dependencies
+        working-directory: tests
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: tests
+        run: npx playwright install --with-deps chromium
+
+      # Step 6: Run API tests
+      - name: Run API tests
+        working-directory: tests
+        run: npm run test:api
+        continue-on-error: false
+
+      # Step 7: Run UI tests (headless)
+      - name: Run UI tests
+        working-directory: tests
+        run: npm run test:ui -- --project=chromium
+        env:
+          HEADLESS: true
+        continue-on-error: false
+
+      # Step 8: Generate Allure report
+      - name: Install Allure CLI
+        if: always()
+        run: |
+          npm install -g allure-commandline
+
+      - name: Generate Allure report
+        if: always()
+        working-directory: tests
+        run: |
+          allure generate allure-results --clean -o allure-report || true
+
+      # Step 9: Upload test artifacts
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: tests/playwright-report/
+          retention-days: 30
+
+      - name: Upload Allure report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report
+          path: tests/allure-report/
+          retention-days: 30
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: tests/test-results/
+          retention-days: 7
+
+      # Step 10: Collect logs on failure
+      - name: Collect service logs on failure
+        if: failure()
+        run: |
+          echo "=== Auth Service Logs ==="
+          docker-compose logs auth-service || true
+          echo ""
+          echo "=== Orders Service Logs ==="
+          docker-compose logs orders-service || true
+          echo ""
+          echo "=== Web UI Logs ==="
+          docker-compose logs web-ui || true
+
+      # Step 11: Cleanup
+      - name: Stop services
+        if: always()
+        run: docker-compose down -v
+
+  # Optional: Run accessibility tests separately
+  accessibility:
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Start services
+        run: docker-compose up -d
+
+      - name: Wait for services
+        run: |
+          sleep 30
+          curl -f http://localhost:3001/health || exit 1
+          curl -f http://localhost:3002/health || exit 1
+          curl -f http://localhost:5173 || exit 1
+
+      - name: Install accessibility dependencies
+        working-directory: accessibility
+        run: npm install
+
+      - name: Run accessibility audit
+        working-directory: accessibility
+        run: npm run audit:ci
+        continue-on-error: true
+
+      - name: Upload accessibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accessibility-report
+          path: accessibility/lighthouse-report.html
+          retention-days: 30
+
+      - name: Cleanup
+        if: always()
+        run: docker-compose down -v
+
+  # Summary job for branch protection
+  test-summary:
+    runs-on: ubuntu-latest
+    needs: [build-and-test]
+    if: always()
+
+    steps:
+      - name: Check test results
+        run: |
+          if [ "${{ needs.build-and-test.result }}" != "success" ]; then
+            echo "Tests failed!"
+            exit 1
+          fi
+          echo "All tests passed!"
